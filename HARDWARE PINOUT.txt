@@ -1,0 +1,25 @@
+Hardware Pinout
+
+ESP-WROOM-32
+
+WS2812 LED -data pin 13
+
+button 001 -data pin 25
+button 002 -data pin 26
+button 003 -data pin 27
+
+MicroSD Card Adaptor
+cs    -data pin 5
+sck   -data pin 18
+MOSI  -data pin 23
+MOSO  -data pin 19
+VCC   - VCC
+GND   - GND
+
+DS3231 module
+5V  - 5V
+SDA - data pin 22
+SCL - data pin 22
+NC
+GND
+ 
