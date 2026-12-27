@@ -6,8 +6,27 @@
 #include <DS1307RTC.h>
 #include <SdFat.h>
 #include <IniFileLite.h>
-#define FASTLED_RMT_BUILTIN_DRIVER 1
 #include <FastLED.h>
+#include <AnimatedGIF.h>
+#include "web_ui.h"
+#include "sd_extras.h"
+
+AnimatedGIF gif;
+SdFile gifFile;
+bool isGifActive = false;
+int numGifs = 0;
+int totalItemCursor = 0;
+unsigned long nextGifFrameTime = 0;
+
+void * gfOpen(const char *fname, int32_t *pSize);
+void gfClose(void *pHandle);
+int32_t gfRead(GIFFILE *pFile, uint8_t *pBuf, int32_t iLen);
+int32_t gfSeek(GIFFILE *pFile, int32_t iPosition);
+void gfDrawLine(GIFDRAW *pDraw);
+bool isGifFilename(const char *name);
+void loadSkipList();
+void scanGifsFolder();
+bool startGifByIndex(int target);
 
 void initGameFrame();
 void applyCurrentABC();
@@ -242,25 +261,18 @@ void setup(void) {
   pinMode(STATUS_LED, OUTPUT);
   analogWrite(STATUS_LED, 100);
 
-  pinMode(buttonNextPin, INPUT_PULLUP);
-  pinMode(buttonMenuPin, INPUT_PULLUP);
-  pinMode(buttonExtraPin, INPUT_PULLUP);
-  delay(50);
+  pinMode(buttonNextPin, INPUT_PULLDOWN);
+  pinMode(buttonMenuPin, INPUT_PULLDOWN);
+  pinMode(buttonExtraPin, INPUT_PULLDOWN);
+  delay(20);
 
   EEPROM.begin(64);
+  gif.begin(GIF_PALETTE_RGB565_LE);
   randomSeed(esp_random());
 
   if (debugMode == true)
   {
     Serial.begin(115200);
-    pinMode(25, INPUT_PULLUP);
-    pinMode(26, INPUT_PULLUP);
-    pinMode(27, INPUT_PULLUP);
-    delay(20);
-    Serial.printf("Buttons -> Next(%d):%d Menu(%d):%d Extra(%d):%d\n",
-                  buttonNextPin, digitalRead(buttonNextPin),
-                  buttonMenuPin, digitalRead(buttonMenuPin),
-                  buttonExtraPin, digitalRead(buttonExtraPin));
     delay(2000);
     Serial.println("Hello there!");
   }
@@ -302,9 +314,8 @@ void setup(void) {
   clearStripBuffer();
   FastLED.show();
 
-  // run burn in test if both tactile buttons held on cold boot
-  if (false)
-  {
+  // Cold-boot burn-in test disabled
+  if (false) {
     brightness = 7;
     stripSetBrightness();
     while (true)
@@ -314,7 +325,7 @@ void setup(void) {
   }
 
   // revert to these values if MENU tactile button held on cold boot
-  if (false)
+  if (digitalRead(buttonMenuPin) == HIGH)
   {
     brightness = 1;
     stripSetBrightness();
@@ -344,6 +355,8 @@ void setup(void) {
   readRemoteIni();
   
   initGameFrame();
+  
+  startWebInterface();
 }
 
 // This runs every time power is restored (cold or warm boot)
@@ -366,7 +379,7 @@ void initGameFrame()
   sd.chdir("/");
 
   // show test screens and folder count if NEXT tactile button held on boot
-  if (false)
+  if (digitalRead(buttonNextPin) == HIGH)
   {
     displayFolderCount = true;
     testScreen();
@@ -381,7 +394,15 @@ void initGameFrame()
     for (int fileIndex = 0; fileIndex < 2048; fileIndex++)
     {
       myFile.open(sd.vwd(), fileIndex, O_READ);
-      if (myFile.isDir()) {
+      bool validBmpDir = myFile.isDir();
+      if (validBmpDir) {
+        char chk[13];
+        myFile.getName(chk, 13);
+        if (strcasecmp(chk, "GIFs") == 0 || strncasecmp(chk, "System Vol", 10) == 0) {
+          validBmpDir = false;
+        }
+      }
+      if (validBmpDir) {
         Serial.println("---");
         if (displayFolderCount == true)
         {
@@ -393,13 +414,16 @@ void initGameFrame()
         Serial.println(fileIndex);
         myFile.getName(folder, 13);
         Serial.print("Folder: ");
-        Serial.print(F("Playing folder: ")); Serial.println(folder);
+        Serial.println(folder);
         closeMyFile();
       }
       else closeMyFile();
     }
     Serial.print(numFolders);
     Serial.println(" folders found.");
+    loadSkipList();
+    scanGifsFolder();
+    buildWebCatalog();
   }
   if (displayFolderCount == true)
   {
@@ -677,18 +701,27 @@ void irReceiver()
   irPowerRepeat = false;
   irCommand = 'Z';
 
-  if (Serial.available() > 0) {
-    char c = toupper(Serial.read());
+  while (Serial.available() > 0) {
+    char raw = Serial.read();
+    if (raw == '\r' || raw == '\n') continue;
+    char c = toupper(raw);
+    Serial.printf("Serial RX: '%c' (0x%02X)\n", c, (uint8_t)raw);
+
     if (c == 'N' || c == 'M' || c == 'P') {
       irCommand = c;
-      Serial.print(F("Command received: "));
-      Serial.println(irCommand);
     } else if (c == 'B') {
       brightness = (brightness % 7) + 1;
       stripSetBrightness();
       saveSettingsToEEPROM();
-      Serial.print(F("Brightness set to: "));
-      Serial.println(brightness);
+      Serial.printf("Brightness set to: %d\n", brightness);
+    } else if (c == 'G') {
+      if (numGifs > 0) {
+        if (totalItemCursor < numFolders) totalItemCursor = numFolders;
+        else totalItemCursor = numFolders + ((totalItemCursor - numFolders + 1) % numGifs);
+        startGifByIndex(totalItemCursor - numFolders);
+      } else {
+        Serial.println(F("No .gif files found in /GIFs"));
+      }
     }
   }
 }
@@ -718,7 +751,7 @@ void powerControl()
   // allow power toggle by holding down physical Menu button on PCB
   if (framePowered)
   {
-    if (false)
+    if (millis() > menuPowerCounter && digitalRead(buttonMenuPin) == HIGH && menuActive)
     {
       framePowered = false;
       framePowerDown();
@@ -727,7 +760,7 @@ void powerControl()
   // reset MENU button after power off
   else if (digitalRead(buttonMenuPin) == HIGH && buttonPressed == true) buttonPressed = false;
   // power on
-  else if (digitalRead(buttonMenuPin) == LOW && buttonPressed == false)
+  else if (digitalRead(buttonMenuPin) == HIGH && buttonPressed == false)
   {
     framePowered = true;
   }
@@ -747,6 +780,7 @@ void framePowerDown()
 
 void loop() {
   irReceiver();
+  processWebCommands();
   powerControl();
   getCurrentTime();
   clockDriftAdjustment();
@@ -782,7 +816,7 @@ void mainLoop()
 {
   buttonDebounce();
 
-  if (digitalRead(buttonExtraPin) == LOW && buttonPressed == false && buttonEnabled == true)
+  if (digitalRead(buttonExtraPin) == HIGH && buttonPressed == false && buttonEnabled == true)
   {
     buttonPressed = true;
     brightness = (brightness % 7) + 1;
@@ -793,8 +827,8 @@ void mainLoop()
   }
 
   // next button
-  if ((digitalRead(buttonNextPin) == LOW || irCommand == 'N') && buttonPressed == false && buttonEnabled == true && !clockShown)
-  {
+  if ((digitalRead(buttonNextPin) == HIGH || irCommand == 'N') && buttonPressed == false && buttonEnabled == true && !clockShown) {
+    Serial.println(F("Button 001 -> Next"));
     buttonPressed = true;
     if (menuActive == false)
     {
@@ -914,7 +948,7 @@ void mainLoop()
   }
 
   // reset clock
-  if ((digitalRead(buttonNextPin) == LOW || irCommand == 'N') && buttonPressed == false && buttonEnabled == true && clockShown)
+  if ((digitalRead(buttonNextPin) == HIGH || irCommand == 'N') && buttonPressed == false && buttonEnabled == true && clockShown)
   {
     buttonPressed = true;
     clockSet = false;
@@ -924,8 +958,8 @@ void mainLoop()
   }
 
   // menu button
-  else if ((digitalRead(buttonMenuPin) == LOW || irCommand == 'M') && buttonPressed == false && buttonEnabled == true)
-  {
+  else if ((digitalRead(buttonMenuPin) == HIGH || irCommand == 'M') && buttonPressed == false && buttonEnabled == true) {
+    Serial.println(F("Button 002 -> Menu"));
     buttonPressed = true;
     menuEndTime = millis() + 3000;
     menuPowerCounter = millis() + 1500;
@@ -1034,6 +1068,28 @@ void mainLoop()
     }
   }
 
+    if (menuActive == false && breakout == false && isGifActive == true)
+  {
+    if (cycleTime != -1 && (millis() - baseTime >= (unsigned long)cycleTime * 1000UL))
+    {
+      nextImage();
+      if (!isGifActive) drawFrame();
+      return;
+    }
+    if (playMode != 2 && millis() >= nextGifFrameTime)
+    {
+      int delayMs = 40;
+      if (gif.playFrame(false, &delayMs) == 0)
+      {
+        gif.reset();
+        gif.playFrame(false, &delayMs);
+      }
+      FastLED.show();
+      nextGifFrameTime = millis() + (delayMs > 0 ? delayMs : 40);
+    }
+    return;
+  }
+
   // currently playing images?
   if (menuActive == false && breakout == false)
   {
@@ -1100,6 +1156,22 @@ void mainLoop()
 
 void nextImage()
 {
+  if (numGifs > 0 && chainIndex == -1 && nextFolder[0] == '\0') {
+    int totalItems = numFolders + numGifs;
+    if (playMode == 1 && totalItems > 1) {
+      totalItemCursor = random(0, totalItems);
+    } else {
+      totalItemCursor = (totalItemCursor + 1) % totalItems;
+    }
+    if (totalItemCursor >= numFolders) {
+      if (startGifByIndex(totalItemCursor - numFolders)) return;
+    }
+  }
+  if (isGifActive) {
+    gif.close();
+    isGifActive = false;
+    sd.chdir("/");
+  }
   Serial.println(F("---"));
   Serial.println(F("Next Folder..."));
   closeMyFile();
@@ -1152,6 +1224,7 @@ void nextImage()
     if (sd.exists(nextFolder))
     {
       sd.chdir(nextFolder);
+  setWebCurrentItem(nextFolder);
     }
     else
     {
@@ -1186,7 +1259,15 @@ void nextImage()
         while (foundNewFolder == false)
         {
           myFile.open(sd.vwd(), folderIndex, O_READ);
-          if (myFile.isDir()) {
+          bool validBmpDir = myFile.isDir();
+      if (validBmpDir) {
+        char chk[13];
+        myFile.getName(chk, 13);
+        if (strcasecmp(chk, "GIFs") == 0 || strncasecmp(chk, "System Vol", 10) == 0) {
+          validBmpDir = false;
+        }
+      }
+      if (validBmpDir) {
             foundNewFolder = true;
             i++;
           }
@@ -1209,9 +1290,10 @@ void nextImage()
         Serial.print(F("Folder Index: "));
         Serial.println(folderIndex);
         Serial.print(F("Opening Folder: "));
-        Serial.print(F("Playing folder: ")); Serial.println(folder);
+        Serial.println(folder);
 
         sd.chdir(folder);
+  setWebCurrentItem(folder);
         closeMyFile();
       }
       else closeMyFile();
@@ -1225,7 +1307,7 @@ void nextImage()
   if (sd.exists(chainDir))
   {
     Serial.print(F("Chaining detected: "));
-    Serial.print(F("Playing folder: ")); Serial.println(folder);
+    Serial.println(folder);
     memcpy(chainRootFolder, folder, 8);
     sd.chdir(chainDir);
     chainIndex = 1;
@@ -1307,6 +1389,7 @@ void nextImage()
 
 void drawFrame()
 {
+  if (isGifActive) { FastLED.show(); return; }
   if (panoff == true)
   {
     if (offsetX > 16 || offsetX < (imageWidth * -1) || offsetY > imageHeight || offsetY < -16)
@@ -1643,6 +1726,7 @@ void closeMyFile()
 
 byte getIndex(byte x, byte y)
 {
+  x = 15 - x;
   byte index;
   if (y == 0)
   {
@@ -1669,16 +1753,21 @@ void clearStripBuffer()
 
 void buttonDebounce()
 {
-  // button debounce -- no false positives
-  if (((digitalRead(buttonMenuPin) == HIGH) && digitalRead(buttonNextPin) == HIGH) && buttonPressed == true)
+  if (digitalRead(buttonNextPin) == LOW && digitalRead(buttonMenuPin) == LOW && digitalRead(buttonExtraPin) == LOW)
   {
-    buttonPressed = false;
-    buttonEnabled = false;
-    buttonTime = millis();
+    if (buttonPressed == true)
+    {
+      buttonPressed = false;
+      buttonTime = millis();
+    }
   }
-  if ((buttonEnabled == false) && buttonPressed == false)
+  if (millis() - buttonTime > 50)
   {
-    if (millis() > buttonTime + 50) buttonEnabled = true;
+    buttonEnabled = true;
+  }
+  else
+  {
+    buttonEnabled = false;
   }
 }
 
@@ -1741,6 +1830,7 @@ void printDigits(int digits)
 
 void initClock()
 {
+  setWebCurrentItem("Clock");
   saveSettingsToEEPROM();
 
   secondCounter = 0;
@@ -1805,9 +1895,10 @@ void setClockHour()
   {
     buttonDebounce();
     irReceiver();
+  processWebCommands();
 
     // menu button
-    if ((digitalRead(buttonMenuPin) == LOW || irCommand == 'M' || irMenuRepeat == true) && buttonPressed == false && buttonEnabled == true && millis() - lastButtonCheck > 100)
+    if ((digitalRead(buttonMenuPin) == HIGH || irCommand == 'M' || irMenuRepeat == true) && buttonPressed == false && buttonEnabled == true && millis() - lastButtonCheck > 100)
     {
       clockSetBlink = true;
       currentHour++;
@@ -1825,7 +1916,7 @@ void setClockHour()
     }
 
     // next button
-    if ((digitalRead(buttonNextPin) == LOW || irCommand == 'N') && buttonPressed == false && buttonEnabled == true)
+    if ((digitalRead(buttonNextPin) == HIGH || irCommand == 'N') && buttonPressed == false && buttonEnabled == true)
     {
       buttonPressed = true;
       clockDigitSet = true;
@@ -1842,8 +1933,9 @@ void setClockMinute()
   {
     buttonDebounce();
     irReceiver();
+  processWebCommands();
     // menu button
-    if ((digitalRead(buttonMenuPin) == LOW  || irCommand == 'M' || irMenuRepeat == true) && buttonPressed == false && buttonEnabled == true && millis() - lastButtonCheck > 100)
+    if ((digitalRead(buttonMenuPin) == HIGH  || irCommand == 'M' || irMenuRepeat == true) && buttonPressed == false && buttonEnabled == true && millis() - lastButtonCheck > 100)
     {
       clockSetBlink = true;
       currentMinute++;
@@ -1861,7 +1953,7 @@ void setClockMinute()
     }
 
     // next button
-    if ((digitalRead(buttonNextPin) == LOW || irCommand == 'N') && buttonPressed == false && buttonEnabled == true)
+    if ((digitalRead(buttonNextPin) == HIGH || irCommand == 'N') && buttonPressed == false && buttonEnabled == true)
     {
       buttonPressed = true;
       clockDigitSet = false;
@@ -2723,7 +2815,7 @@ void breakoutLoop()
   }
 
   // menu button
-  if ((digitalRead(buttonNextPin) == LOW || irCommand == 'N' || irNextRepeat == true) && holdTime == 0 && paddleIndex < 237 && gameInitialized == true && buttonEnabled == true)
+  if ((digitalRead(buttonNextPin) == HIGH || irCommand == 'N' || irNextRepeat == true) && holdTime == 0 && paddleIndex < 237 && gameInitialized == true && buttonEnabled == true)
   {
     paddleIndex++;
     leds[paddleIndex - 1] = CRGB(0, 0, 0);
@@ -2740,7 +2832,7 @@ void breakoutLoop()
   }
 
   // next button
-  else if ((digitalRead(buttonMenuPin) == LOW || irCommand == 'M' || irMenuRepeat == true) && holdTime == 0 && paddleIndex > 224 && buttonEnabled == true)
+  else if ((digitalRead(buttonMenuPin) == HIGH || irCommand == 'M' || irMenuRepeat == true) && holdTime == 0 && paddleIndex > 224 && buttonEnabled == true)
   {
     paddleIndex--;
     leds[paddleIndex + 3] = CRGB(0, 0, 0);
@@ -3003,6 +3095,169 @@ void print2digits(int number) {
   }
   Serial.print(number);
 }
+
+
+
+
+
+
+// ============================================================================
+// Animated GIF Support (/GIFs folder)
+// ============================================================================
+
+void * gfOpen(const char *fname, int32_t *pSize) {
+  if (gifFile.open(fname, O_READ)) {
+    *pSize = gifFile.fileSize();
+    return (void *)&gifFile;
+  }
+  return NULL;
+}
+
+void gfClose(void *pHandle) {
+  SdFile *f = static_cast<SdFile *>(pHandle);
+  if (f != NULL && f->isOpen()) f->close();
+}
+
+int32_t gfRead(GIFFILE *pFile, uint8_t *pBuf, int32_t iLen) {
+  SdFile *f = static_cast<SdFile *>(pFile->fHandle);
+  int32_t n = (int32_t)f->read(pBuf, iLen);
+  pFile->iPos = f->curPosition();
+  return n;
+}
+
+int32_t gfSeek(GIFFILE *pFile, int32_t iPosition) {
+  SdFile *f = static_cast<SdFile *>(pFile->fHandle);
+  f->seekSet(iPosition);
+  pFile->iPos = f->curPosition();
+  return pFile->iPos;
+}
+
+void gfDrawLine(GIFDRAW *pDraw) {
+  int canvasW = gif.getCanvasWidth();
+  int canvasH = gif.getCanvasHeight();
+  if (canvasW <= 0 || canvasH <= 0) return;
+
+  int srcY = pDraw->iY + pDraw->y;
+  uint16_t *pal = pDraw->pPalette;
+  uint8_t *px = pDraw->pPixels;
+
+  // Native 16x16 (or smaller) 1:1 path
+  if (canvasW <= 16 && canvasH <= 16) {
+    if (srcY < 0 || srcY >= 16) return;
+    int w = pDraw->iWidth;
+    if (pDraw->iX + w > 16) w = 16 - pDraw->iX;
+    for (int i = 0; i < w; i++) {
+      int x = pDraw->iX + i;
+      if (x < 0 || x >= 16) continue;
+      uint8_t idx = px[i];
+      if (pDraw->ucHasTransparency && idx == pDraw->ucTransparent) {
+        if (pDraw->ucDisposalMethod == 2) leds[getIndex(x, srcY)] = CRGB::Black;
+        continue;
+      }
+      uint16_t c = pal[idx];
+      uint8_t r = ((c >> 11) & 0x1F) * 255 / 31;
+      uint8_t g = ((c >> 5) & 0x3F) * 255 / 63;
+      uint8_t b = (c & 0x1F) * 255 / 31;
+      leds[getIndex(x, srcY)] = CRGB(dim8_jer(r), dim8_jer(g), dim8_jer(b));
+    }
+    return;
+  }
+
+  // Auto-downscale larger GIFs (e.g. 32x32, 64x64, 192x192) to 16x16
+  for (int dstY = 0; dstY < 16; dstY++) {
+    int sampleSrcY = (dstY * canvasH) / 16;
+    if (srcY != sampleSrcY) continue;
+
+    for (int dstX = 0; dstX < 16; dstX++) {
+      int sampleSrcX = (dstX * canvasW) / 16;
+      int localX = sampleSrcX - pDraw->iX;
+      if (localX < 0 || localX >= pDraw->iWidth) continue;
+
+      uint8_t idx = px[localX];
+      if (pDraw->ucHasTransparency && idx == pDraw->ucTransparent) {
+        if (pDraw->ucDisposalMethod == 2) leds[getIndex(dstX, dstY)] = CRGB::Black;
+        continue;
+      }
+      uint16_t c = pal[idx];
+      uint8_t r = ((c >> 11) & 0x1F) * 255 / 31;
+      uint8_t g = ((c >> 5) & 0x3F) * 255 / 63;
+      uint8_t b = (c & 0x1F) * 255 / 31;
+      leds[getIndex(dstX, dstY)] = CRGB(dim8_jer(r), dim8_jer(g), dim8_jer(b));
+    }
+  }
+}
+
+bool isGifFilename(const char *name) {
+  if (name[0] == '.') return false;
+  size_t len = strlen(name);
+  if (len < 5) return false;
+  return strcasecmp(name + len - 4, ".gif") == 0;
+}
+
+void scanGifsFolder() {
+  sd.chdir("/");
+  numGifs = 0;
+  SdFile dir, entry;
+  if (!dir.open("/GIFs", O_READ)) return;
+  while (entry.openNext(&dir, O_READ)) {
+    char fname[64];
+    entry.getName(fname, sizeof(fname));
+    if (!entry.isDir() && isGifFilename(fname)) numGifs++;
+    entry.close();
+  }
+  dir.close();
+  Serial.printf("GIFs found in /GIFs: %d\n", numGifs);
+}
+
+bool startGifByIndex(int target) {
+  sd.chdir("/");
+  SdFile dir, entry;
+  if (!dir.open("/GIFs", O_READ)) return false;
+  int idx = 0;
+  char chosen[64] = {0};
+  while (entry.openNext(&dir, O_READ)) {
+    char fname[64];
+    entry.getName(fname, sizeof(fname));
+    if (!entry.isDir() && isGifFilename(fname)) {
+      if (idx == target && !forceExactFolder && isItemSkipped(fname)) { entry.close(); dir.close(); return false; }
+      if (idx == target) {
+        strncpy(chosen, fname, sizeof(chosen) - 1);
+        entry.close();
+        break;
+      }
+      idx++;
+    }
+    entry.close();
+  }
+  dir.close();
+  if (chosen[0] == '\0') return false;
+
+  char fullPath[80];
+  snprintf(fullPath, sizeof(fullPath), "/GIFs/%s", chosen);
+  sd.chdir("/");
+  if (isGifActive) gif.close();
+  clearStripBuffer();
+
+  Serial.printf("Opening GIF: %s ...\n", fullPath);
+  setWebCurrentItem(chosen);
+  if (gif.open(fullPath, gfOpen, gfClose, gfRead, gfSeek, gfDrawLine)) {
+    Serial.printf("GIF opened! Canvas: %dx%d\n", gif.getCanvasWidth(), gif.getCanvasHeight());
+    isGifActive = true;
+    abortImage = false;
+    baseTime = millis();
+    int delayMs = 40;
+    gif.playFrame(false, &delayMs);
+    FastLED.show();
+    nextGifFrameTime = millis() + (delayMs > 0 ? delayMs : 40);
+    return true;
+  }
+  Serial.printf("GIF open FAILED (err=%d)\n", gif.getLastError());
+  isGifActive = false;
+  return false;
+}
+
+
+
 
 
 
