@@ -1,0 +1,3 @@
+[submodule "GameFrameV2"]
+	path = GameFrameV2
+	url = https://github.com/Jerware/GameFrameV2.git
