@@ -134,6 +134,32 @@ void registerUploadRoutes(WebServer &server) {
       HTTP_POST,
       [&server]() { handleUploadDone(server); },
       [&server]() { handleUploadData(server); });
+
+  server.on("/api/errorlog", HTTP_GET, [&server]() {
+    sdUploadRequested = true;
+    unsigned long t0 = millis();
+    while (!sdCore1Yielded && (millis() - t0 < 2000)) {
+      vTaskDelay(pdMS_TO_TICKS(5));
+    }
+
+    server.sendHeader("Content-Disposition", "attachment; filename=\"error.log\"");
+    SdFile f;
+    if (f.open("/00system/error.log", O_READ)) {
+      server.setContentLength(f.fileSize());
+      server.send(200, "text/plain", "");
+      WiFiClient client = server.client();
+      uint8_t buf[256];
+      int n = 0;
+      while ((n = f.read(buf, sizeof(buf))) > 0) {
+        client.write(buf, n);
+      }
+      f.close();
+    } else {
+      server.send(200, "text/plain", "No errors logged.\r\n");
+    }
+
+    sdUploadRequested = false;
+  });
 }
 
 void handleUploadCore1Tasks() {

@@ -74,6 +74,31 @@ static byte clockSchedule = 0;
 static bool periodicClockActive = false;
 static unsigned long periodicClockEndTime = 0;
 static int lastTriggeredMinute = -1;
+static uint32_t baseTotalUptimeSec = 0;
+static unsigned long lastUptimeSaveMs = 0;
+
+static void loadTotalUptime() {
+  if (EEPROM.read(6) == 0x47 && EEPROM.read(7) == 0x46) {
+    EEPROM.get(8, baseTotalUptimeSec);
+  } else {
+    baseTotalUptimeSec = 0;
+    EEPROM.write(6, 0x47);
+    EEPROM.write(7, 0x46);
+    EEPROM.put(8, baseTotalUptimeSec);
+    EEPROM.commit();
+  }
+  lastUptimeSaveMs = millis();
+}
+
+static void saveTotalUptime() {
+  uint32_t delta = (millis() - lastUptimeSaveMs) / 1000UL;
+  if (delta > 0) {
+    baseTotalUptimeSec += delta;
+    lastUptimeSaveMs += delta * 1000UL;
+    EEPROM.put(8, baseTotalUptimeSec);
+    EEPROM.commit();
+  }
+}
 
 void setWebCurrentItem(const char *name) {
   portENTER_CRITICAL(&webMux);
@@ -162,6 +187,9 @@ static void handleStatus() {
   int qId = queuedItemIndex;
   String qName = getItemNameById(qId);
 
+  uint32_t curUp = millis() / 1000UL;
+  uint32_t totUp = baseTotalUptimeSec + ((millis() - lastUptimeSaveMs) / 1000UL);
+  
   String json = "{\"powered\":" + String(framePowered ? "true" : "false") +
                 ",\"brightness\":" + String(brightness) +
                 ",\"playMode\":" + String(playMode) +
@@ -171,6 +199,8 @@ static void handleStatus() {
                 ",\"pendingReboot\":" + String(pendingSkipReboot ? "true" : "false") +
                 ",\"queuedId\":" + String(qId) +
                 ",\"queuedName\":\"" + qName + "\"" +
+                ",\"uptime\":" + String(curUp) +
+                ",\"totalUptime\":" + String(totUp) +
                 ",\"current\":\"" + cur + "\"}";
   webServer.send(200, "application/json", json);
 }
@@ -251,6 +281,7 @@ static void webServerTask(void *pvParameters) {
 }
 
 void startWebInterface() {
+  loadTotalUptime();
   byte savedSched = EEPROM.read(5);
   if (savedSched <= 4) clockSchedule = savedSched;
 
@@ -278,7 +309,6 @@ void startWebInterface() {
   webServer.begin();
   xTaskCreatePinnedToCore(webServerTask, "WebServerTask", 8192, NULL, 1, NULL, 0);
 }
-
 void commitSkipsAndReboot() {
   if (!pendingSkipReboot) return;
   String listCopy;
@@ -291,6 +321,7 @@ void commitSkipsAndReboot() {
   clearStripBuffer();
   FastLED.show();
   replaceSkipList(listCopy);
+  saveTotalUptime();
   delay(250);
   ESP.restart();
 }
@@ -337,9 +368,12 @@ static void checkPeriodicClock() {
   }
 }
 
-
 void processWebCommands() {
   handleUploadCore1Tasks();
+
+  if (millis() - lastUptimeSaveMs >= 300000UL) {
+    saveTotalUptime();
+  }
 
   if (pendingSkipReboot) {
     if (!framePowered || displayMode == 1 || playMode == 2 || (millis() - skipRequestedTime > 12000UL)) {
@@ -365,6 +399,7 @@ void processWebCommands() {
   }
 
   if (doResetWifi) {
+    saveTotalUptime();
     WiFiManager wm;
     wm.resetSettings();
     delay(300);

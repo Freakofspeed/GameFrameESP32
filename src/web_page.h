@@ -44,6 +44,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     .skp.on{background:#5c2626;color:#fca5a5}
     .empty{color:var(--muted);font-size:.84rem;grid-column:1/-1}
     #upMsg,#skpMsg{font-size:.82rem;color:var(--muted);margin-top:8px;min-height:1.1em}
+    #upMsg:empty,#skpMsg:empty{display:none}
     @media (hover:none) and (pointer:coarse){.desktop-only{display:none}}
   </style>
 </head>
@@ -116,13 +117,20 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <p class="title">GIF Animations (Tap to Queue Next)</p>
     <div class="grid" id="gifCat"></div>
   </div>
+  
   <div class="card">
     <p class="title">Skipped Items</p>
     <div class="grid" id="skipCat"></div>
   </div>
-  <div style="text-align:center">
-    <button style="font-size:.78rem;padding:8px 12px;color:var(--muted)" onclick="if(confirm('Reset Wi-Fi and reboot into setup portal?'))cmd('resetwifi')">Reset Wi-Fi Settings</button>
-  </div>
+
+ <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px">
+    <button style="font-size:.75rem;padding:8px 11px;color:var(--muted)" onclick="if(confirm('Reset Wi-Fi and reboot into setup portal?'))cmd('resetwifi')">Reset Wi-Fi</button>
+    <button style="font-size:.75rem;padding:8px 14px;color:var(--accent)" onclick="location.href='/api/errorlog'">Log</button>
+    <div style="text-align:right;font-size:.72rem;color:var(--muted);line-height:1.4">
+      <div>Uptime: <span id="upCur">--</span></div>
+      <div>Total: <span id="upTot">--</span></div>
+    </div>
+    </div>
 <script>
   let cur = '', qId = -1, allItems = [], savedSkips = new Set(), draftSkips = new Set();
   const cmd = a => fetch('/api/cmd?action=' + a).then(() => setTimeout(sync, 250));
@@ -181,7 +189,13 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       upMsg.innerText = 'Upload error.';
     }
   }
-
+  function fmtUp(sec) {
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    return (d > 0 ? d + 'd ' : '') + h + 'h ' + m + 'm ' + s + 's';
+  }
   async function sync() {
     try {
       const s = await (await fetch('/api/status')).json();
@@ -197,6 +211,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       displayMode.value = s.displayMode;
       cyc.value = s.cycleSetting;
       clkSched.value = s.clockSched;
+      upCur.innerText = fmtUp(s.uptime || 0);
+      upTot.innerText = fmtUp(s.totalUptime || 0);
       document.querySelectorAll('.item').forEach(b => {
         b.classList.toggle('active', b.dataset.n === cur);
         b.classList.toggle('queued', Number(b.dataset.id) === qId);
