@@ -13,37 +13,48 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   <meta name="mobile-web-app-capable" content="yes">
   <title>Game Frame</title>
   <style>
-    :root{--bg:#0f1117;--card:#1a1d27;--accent:#4f8ef7;--danger:#e05252;--text:#f0f2f8;--muted:#8a92a6}
+    :root{--bg:#0f1117;--card:#1a1d27;--accent:#4f8ef7;--que:#10b981;--warn:#d97706;--danger:#e05252;--text:#f0f2f8;--muted:#8a92a6}
     *{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
     body{margin:0;padding:16px;background:var(--bg);color:var(--text);max-width:520px;margin-inline:auto}
-    header{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
-    h1{font-size:1.3rem;margin:0}
+    header{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:16px}
+    h1{font-size:1.3rem;margin:2px 0 0}
+    .status-box{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
     .badge{background:#232838;color:var(--accent);padding:4px 10px;border-radius:999px;font-size:.8rem;font-weight:600}
+    .badge.next{background:#162e29;color:#6ee7b7;font-size:.74rem}
     .card{background:var(--card);border-radius:14px;padding:16px;margin-bottom:14px}
     .title{font-size:.75rem;text-transform:uppercase;letter-spacing:1px;color:var(--muted);margin:0 0 12px}
     .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
     button{background:#262b3b;color:var(--text);border:none;border-radius:10px;padding:13px;font-size:.95rem;font-weight:600;cursor:pointer}
     button:active{transform:scale(.97)}
     button.primary{background:var(--accent);color:#fff}
+    button.apply{background:#262b3b;color:var(--muted);width:100%}
+    button.apply.ready{background:var(--warn);color:#fff}
     button.off{background:var(--danger);color:#fff}
     .slider{display:flex;align-items:center;gap:12px;margin-bottom:12px}
     input[type=range]{flex:1;accent-color:var(--accent)}
     input[type=file]{width:100%;background:#262b3b;color:var(--text);border:1px dashed #3e4663;border-radius:10px;padding:10px;font-size:.88rem;margin-bottom:10px}
     select{width:100%;background:#262b3b;color:var(--text);border:1px solid #343b52;border-radius:10px;padding:11px;font-size:.95rem}
-    .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;max-height:280px;overflow-y:auto}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;max-height:260px;overflow-y:auto}
     .item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:9px 10px;border-radius:10px;background:#222634;cursor:pointer;font-size:.86rem;font-weight:600}
     .item.active{outline:2px solid var(--accent);background:#26314d}
-    .item.skipped{opacity:.45}
+    .item.queued{outline:2px solid var(--que);background:#18332c}
     .iname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+    .tag{font-size:.64rem;padding:2px 5px;border-radius:5px;background:#31374d;color:var(--muted);text-transform:uppercase}
     .skp{font-size:.68rem;padding:4px 7px;border-radius:6px;background:#2f3548;color:#cbd5e1}
     .skp.on{background:#5c2626;color:#fca5a5}
     .empty{color:var(--muted);font-size:.84rem;grid-column:1/-1}
-    #upMsg{font-size:.82rem;color:var(--muted);margin-top:8px;min-height:1.1em}
+    #upMsg,#skpMsg{font-size:.82rem;color:var(--muted);margin-top:8px;min-height:1.1em}
     @media (hover:none) and (pointer:coarse){.desktop-only{display:none}}
   </style>
 </head>
 <body>
-  <header><h1>Game Frame</h1><span class="badge" id="now">Loading...</span></header>
+  <header>
+    <h1>Game Frame</h1>
+    <div class="status-box">
+      <span class="badge" id="now">Now: Loading...</span>
+      <span class="badge next" id="nxt">Next: Auto</span>
+    </div>
+  </header>
   <div class="card">
     <p class="title">Playback &amp; Power</p>
     <div class="row" style="margin-bottom:10px">
@@ -94,25 +105,64 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <div id="upMsg"></div>
   </div>
   <div class="card">
-    <p class="title">Image Sequence Folders</p>
+    <button class="apply" id="applyBtn" onclick="applySkips()" disabled>No Pending Skip Changes</button>
+    <div id="skpMsg"></div>
+  </div>
+  <div class="card">
+    <p class="title">Image Sequence Folders (Tap to Queue Next)</p>
     <div class="grid" id="bmpCat"></div>
   </div>
   <div class="card">
-    <p class="title">GIF Animations</p>
+    <p class="title">GIF Animations (Tap to Queue Next)</p>
     <div class="grid" id="gifCat"></div>
+  </div>
+  <div class="card">
+    <p class="title">Skipped Items</p>
+    <div class="grid" id="skipCat"></div>
   </div>
   <div style="text-align:center">
     <button style="font-size:.78rem;padding:8px 12px;color:var(--muted)" onclick="if(confirm('Reset Wi-Fi and reboot into setup portal?'))cmd('resetwifi')">Reset Wi-Fi Settings</button>
   </div>
 <script>
-  let cur = '';
+  let cur = '', qId = -1, allItems = [], savedSkips = new Set(), draftSkips = new Set();
   const cmd = a => fetch('/api/cmd?action=' + a).then(() => setTimeout(sync, 250));
   const setP = (k, v) => fetch('/api/set?' + k + '=' + encodeURIComponent(v)).then(() => setTimeout(sync, 250));
-  const pick = id => fetch('/api/select?id=' + id).then(() => setTimeout(sync, 300));
+  const queueItem = id => fetch('/api/select?id=' + id).then(() => setTimeout(sync, 200));
 
-  function toggleSkip(name, e) {
+  function hasSkipChanges() {
+    if (savedSkips.size !== draftSkips.size) return true;
+    for (const x of draftSkips) if (!savedSkips.has(x)) return true;
+    return false;
+  }
+
+  function updateApplyBtn() {
+    const dirty = hasSkipChanges();
+    applyBtn.disabled = !dirty;
+    applyBtn.className = dirty ? 'apply ready' : 'apply';
+    applyBtn.innerText = dirty ? 'Apply Skip Changes & Reboot' : 'No Pending Skip Changes';
+  }
+
+  function toggleSkip(btn, e) {
     e.stopPropagation();
-    fetch('/api/cmd?action=skip&name=' + encodeURIComponent(name)).then(() => setTimeout(load, 250));
+    const name = btn.dataset.name;
+    if (draftSkips.has(name)) draftSkips.delete(name);
+    else draftSkips.add(name);
+    skpMsg.innerText = '';
+    updateApplyBtn();
+    drawLists();
+  }
+
+  async function applySkips() {
+    if (!hasSkipChanges()) return;
+    skpMsg.innerText = 'Sending skip list — will reboot at end of current sequence...';
+    applyBtn.disabled = true;
+    const payload = Array.from(draftSkips).join('\n');
+    try {
+      await fetch('/api/apply_skips', { method: 'POST', body: payload });
+      setTimeout(() => location.reload(), 6500);
+    } catch (e) {
+      skpMsg.innerText = 'Error sending skip list.';
+    }
   }
 
   async function uploadGif() {
@@ -136,7 +186,9 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     try {
       const s = await (await fetch('/api/status')).json();
       cur = s.current;
-      now.innerText = s.powered ? s.current : 'Standby';
+      qId = s.queuedId;
+      now.innerText = s.pendingReboot ? 'Rebooting...' : ('Now: ' + (s.powered ? s.current : 'Standby'));
+      nxt.innerText = 'Next: ' + (s.queuedName ? s.queuedName : 'Auto');
       pwr.innerText = s.powered ? 'Power: ON' : 'Power: OFF';
       pwr.className = s.powered ? '' : 'off';
       bri.value = s.brightness;
@@ -145,36 +197,50 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       displayMode.value = s.displayMode;
       cyc.value = s.cycleSetting;
       clkSched.value = s.clockSched;
-      document.querySelectorAll('.item').forEach(b => b.classList.toggle('active', b.dataset.n === cur));
+      document.querySelectorAll('.item').forEach(b => {
+        b.classList.toggle('active', b.dataset.n === cur);
+        b.classList.toggle('queued', Number(b.dataset.id) === qId);
+      });
     } catch (e) {}
   }
 
-  function renderCards(items, emptyText) {
+  function renderCards(items, emptyText, showType) {
     if (!items.length) return '<span class="empty">' + emptyText + '</span>';
     return items.map(i => {
-      const cls = 'item' + (i.skip ? ' skipped' : '');
-      const sCls = 'skp' + (i.skip ? ' on' : '');
-      const sTxt = i.skip ? 'Skipped' : 'Skip';
-      const esc = i.name.replace(/'/g, "\\'");
-      return '<div class="' + cls + '" data-n="' + i.name + '" onclick="pick(' + i.id + ')">' +
-             '<span class="iname">' + i.name + '</span>' +
-             '<button class="' + sCls + '" onclick="toggleSkip(\'' + esc + '\',event)">' + sTxt + '</button>' +
+      const sk = draftSkips.has(i.name);
+      const cls = 'item' + (i.name === cur ? ' active' : '') + (i.id === qId ? ' queued' : '');
+      const sCls = 'skp' + (sk ? ' on' : '');
+      const tagHtml = showType ? ('<span class="tag">' + i.type + '</span>') : '';
+      return '<div class="' + cls + '" data-n="' + i.name + '" data-id="' + i.id + '" onclick="queueItem(' + i.id + ')">' +
+             '<span class="iname">' + i.name + '</span>' + tagHtml +
+             '<button class="' + sCls + '" data-name="' + i.name + '" onclick="toggleSkip(this,event)">' + (sk ? 'Restore' : 'Skip') + '</button>' +
              '</div>';
     }).join('');
   }
 
-  async function load() {
-    const list = await (await fetch('/api/catalog')).json();
-    bmpCat.innerHTML = renderCards(list.filter(i => i.type === 'bmp'), 'No sequence folders found');
-    gifCat.innerHTML = renderCards(list.filter(i => i.type === 'gif'), 'No GIFs in /GIFs');
+  function drawLists() {
+    const activeItems = allItems.filter(i => !draftSkips.has(i.name));
+    const skippedItems = allItems.filter(i => draftSkips.has(i.name));
+    bmpCat.innerHTML = renderCards(activeItems.filter(i => i.type === 'bmp'), 'No active sequence folders', false);
+    gifCat.innerHTML = renderCards(activeItems.filter(i => i.type === 'gif'), 'No active GIFs', false);
+    skipCat.innerHTML = renderCards(skippedItems, 'No skipped items', true);
     sync();
   }
 
+  async function load() {
+    allItems = await (await fetch('/api/catalog')).json();
+    savedSkips = new Set(allItems.filter(i => i.skip).map(i => i.name));
+    draftSkips = new Set(savedSkips);
+    updateApplyBtn();
+    drawLists();
+  }
+
   load();
-  setInterval(sync, 3000);
+  setInterval(sync, 2500);
 </script>
 </body>
 </html>
 )rawliteral";
 
 #endif
+

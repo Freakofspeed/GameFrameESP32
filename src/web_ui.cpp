@@ -9,7 +9,10 @@
 #include <EEPROM.h>
 #include <TimeLib.h>
 #include <DS1307RTC.h>
+#include <FastLED.h>
 #include <SdFat.h>
+#include <vector>
+#include <algorithm>
 
 extern SdFat sd;
 extern SdFile myFile;
@@ -25,6 +28,7 @@ extern int totalItemCursor;
 
 extern void initGameFrame();
 extern void framePowerDown();
+extern void clearStripBuffer();
 extern void stripSetBrightness();
 extern void setCycleTime();
 extern void saveSettingsToEEPROM();
@@ -32,16 +36,29 @@ extern void initClock();
 extern void nextImage();
 extern void drawFrame();
 extern void closeMyFile();
+extern void stopGifPlayback();
 extern bool startGifByIndex(int target);
 extern bool isGifFilename(const char *name);
 
 bool forceExactFolder = false;
+volatile bool pendingSkipReboot = false;
+volatile int queuedItemIndex = -1;
 
+struct CatalogEntry {
+  int id;
+  String name;
+  String type;
+  bool skip;
+};
+
+static std::vector<CatalogEntry> catalogEntries;
 static WebServer webServer(80);
 static portMUX_TYPE webMux = portMUX_INITIALIZER_UNLOCKED;
 
 static String catalogJson = "[]";
 static String currentItemName = "logo";
+static String pendingSkipList = "";
+static unsigned long skipRequestedTime = 0;
 
 static volatile bool webCmdNext = false;
 static volatile bool webCmdPowerToggle = false;
@@ -50,16 +67,13 @@ static volatile int webSetPlayMode = -1;
 static volatile int webSetCycleSetting = -1;
 static volatile int webSetDisplayMode = -1;
 static volatile int webSetClockSched = -1;
-static volatile int webSelectIndex = -1;
+static volatile int webQueueIndex = -1;
 static volatile bool webResetWifi = false;
-static volatile bool webToggleSkipFlag = false;
-static char skipTargetName[64] = {0};
 
 static byte clockSchedule = 0;
 static bool periodicClockActive = false;
 static unsigned long periodicClockEndTime = 0;
 static int lastTriggeredMinute = -1;
-static String savedItemBeforeClock = "";
 
 void setWebCurrentItem(const char *name) {
   portENTER_CRITICAL(&webMux);
@@ -67,25 +81,33 @@ void setWebCurrentItem(const char *name) {
   portEXIT_CRITICAL(&webMux);
 }
 
+String getItemNameById(int id) {
+  if (id < 0) return "";
+  portENTER_CRITICAL(&webMux);
+  String res = "";
+  for (size_t i = 0; i < catalogEntries.size(); i++) {
+    if (catalogEntries[i].id == id) {
+      res = catalogEntries[i].name;
+      break;
+    }
+  }
+  portEXIT_CRITICAL(&webMux);
+  return res;
+}
+
 void buildWebCatalog() {
-  String json = "[";
-  bool firstEntry = true;
+  std::vector<CatalogEntry> entries;
   int bmpCount = 0;
 
   SdFile rootDir, entry;
   if (rootDir.open("/", O_READ)) {
     while (entry.openNext(&rootDir, O_READ)) {
       if (entry.isDir()) {
-        char dName[32];
+        char dName[64];
         entry.getName(dName, sizeof(dName));
         if (strcasecmp(dName, "GIFs") != 0 && strncasecmp(dName, "System Vol", 10) != 0) {
           if (strcasecmp(dName, "00system") != 0) {
-            if (!firstEntry) json += ",";
-            json += "{\"id\":" + String(bmpCount) +
-                    ",\"name\":\"" + String(dName) +
-                    "\",\"type\":\"bmp\",\"skip\":" +
-                    (isItemSkipped(dName) ? "true" : "false") + "}";
-            firstEntry = false;
+            entries.push_back({bmpCount, String(dName), "bmp", isItemSkipped(dName)});
           }
           bmpCount++;
         }
@@ -102,26 +124,33 @@ void buildWebCatalog() {
       char gName[64];
       gEntry.getName(gName, sizeof(gName));
       if (!gEntry.isDir() && isGifFilename(gName)) {
-        if (!firstEntry) json += ",";
-        json += "{\"id\":" + String(numFolders + gIdx) +
-                ",\"name\":\"" + String(gName) +
-                "\",\"type\":\"gif\",\"skip\":" +
-                (isItemSkipped(gName) ? "true" : "false") + "}";
-        firstEntry = false;
+        entries.push_back({numFolders + gIdx, String(gName), "gif", isItemSkipped(gName)});
         gIdx++;
       }
       gEntry.close();
     }
     gDir.close();
   }
+
+  std::sort(entries.begin(), entries.end(), [](const CatalogEntry &a, const CatalogEntry &b) {
+    return strcasecmp(a.name.c_str(), b.name.c_str()) < 0;
+  });
+
+  String json = "[";
+  for (size_t i = 0; i < entries.size(); i++) {
+    if (i > 0) json += ",";
+    json += "{\"id\":" + String(entries[i].id) +
+            ",\"name\":\"" + entries[i].name +
+            "\",\"type\":\"" + entries[i].type +
+            "\",\"skip\":" + (entries[i].skip ? "true" : "false") + "}";
+  }
   json += "]";
 
   portENTER_CRITICAL(&webMux);
+  catalogEntries = entries;
   catalogJson = json;
   portEXIT_CRITICAL(&webMux);
 }
-
-
 
 static void handleRoot() { webServer.send_P(200, "text/html", INDEX_HTML); }
 
@@ -130,12 +159,18 @@ static void handleStatus() {
   String cur = currentItemName;
   portEXIT_CRITICAL(&webMux);
 
+  int qId = queuedItemIndex;
+  String qName = getItemNameById(qId);
+
   String json = "{\"powered\":" + String(framePowered ? "true" : "false") +
                 ",\"brightness\":" + String(brightness) +
                 ",\"playMode\":" + String(playMode) +
                 ",\"displayMode\":" + String(displayMode) +
                 ",\"cycleSetting\":" + String(cycleTimeSetting) +
                 ",\"clockSched\":" + String(clockSchedule) +
+                ",\"pendingReboot\":" + String(pendingSkipReboot ? "true" : "false") +
+                ",\"queuedId\":" + String(qId) +
+                ",\"queuedName\":\"" + qName + "\"" +
                 ",\"current\":\"" + cur + "\"}";
   webServer.send(200, "application/json", json);
 }
@@ -149,16 +184,21 @@ static void handleCatalog() {
 
 static void handleCmd() {
   String act = webServer.arg("action");
-  String nm = webServer.arg("name");
   portENTER_CRITICAL(&webMux);
   if (act == "next") webCmdNext = true;
   else if (act == "power") webCmdPowerToggle = true;
   else if (act == "resetwifi") webResetWifi = true;
-  else if (act == "skip" && nm.length() > 0) {
-    strncpy(skipTargetName, nm.c_str(), sizeof(skipTargetName) - 1);
-    skipTargetName[sizeof(skipTargetName) - 1] = '\0';
-    webToggleSkipFlag = true;
-  }
+  else if (act == "clearqueue") queuedItemIndex = -1;
+  portEXIT_CRITICAL(&webMux);
+  webServer.send(200, "application/json", "{\"ok\":true}");
+}
+
+static void handleApplySkips() {
+  String body = webServer.arg("plain");
+  portENTER_CRITICAL(&webMux);
+  pendingSkipList = body;
+  pendingSkipReboot = true;
+  skipRequestedTime = millis();
   portEXIT_CRITICAL(&webMux);
   webServer.send(200, "application/json", "{\"ok\":true}");
 }
@@ -178,12 +218,11 @@ static void handleSelect() {
   if (webServer.hasArg("id")) {
     int id = webServer.arg("id").toInt();
     portENTER_CRITICAL(&webMux);
-    webSelectIndex = id;
+    webQueueIndex = id;
     portEXIT_CRITICAL(&webMux);
   }
   webServer.send(200, "application/json", "{\"ok\":true}");
 }
-
 static void syncNtpClock() {
   configTzTime("AEST-10AEDT,M10.1.0,M4.1.0/3", "au.pool.ntp.org", "pool.ntp.org");
   struct tm timeinfo;
@@ -233,10 +272,27 @@ void startWebInterface() {
   webServer.on("/api/cmd", HTTP_GET, handleCmd);
   webServer.on("/api/set", HTTP_GET, handleSet);
   webServer.on("/api/select", HTTP_GET, handleSelect);
+  webServer.on("/api/apply_skips", HTTP_POST, handleApplySkips);
   registerUploadRoutes(webServer);
 
   webServer.begin();
   xTaskCreatePinnedToCore(webServerTask, "WebServerTask", 8192, NULL, 1, NULL, 0);
+}
+
+void commitSkipsAndReboot() {
+  if (!pendingSkipReboot) return;
+  String listCopy;
+  portENTER_CRITICAL(&webMux);
+  listCopy = pendingSkipList;
+  pendingSkipReboot = false;
+  portEXIT_CRITICAL(&webMux);
+
+  Serial.println(F("Sequence complete. Saving skip list and rebooting..."));
+  clearStripBuffer();
+  FastLED.show();
+  replaceSkipList(listCopy);
+  delay(250);
+  ESP.restart();
 }
 
 static void checkPeriodicClock() {
@@ -244,7 +300,6 @@ static void checkPeriodicClock() {
     periodicClockActive = false;
     return;
   }
-
   if (periodicClockActive) {
     if (millis() >= periodicClockEndTime) {
       periodicClockActive = false;
@@ -252,17 +307,17 @@ static void checkPeriodicClock() {
       clockAnimationActive = false;
       nextFolder[0] = '\0';
       sd.chdir("/");
-
+      bool resumedGif = false;
       if (numGifs > 0 && totalItemCursor >= numFolders) {
-        startGifByIndex(totalItemCursor - numFolders);
-      } else {
+        resumedGif = startGifByIndex(totalItemCursor - numFolders);
+      }
+      if (!resumedGif) {
         nextImage();
         if (!isGifActive) drawFrame();
       }
     }
     return;
   }
-
   if (clockSchedule == 0) return;
 
   int m = minute();
@@ -274,7 +329,7 @@ static void checkPeriodicClock() {
                (clockSchedule == 4 && (m == 0));
     if (due) {
       lastTriggeredMinute = m;
-      isGifActive = false;
+      stopGifPlayback();
       periodicClockActive = true;
       periodicClockEndTime = millis() + 8000UL;
       initClock();
@@ -283,36 +338,31 @@ static void checkPeriodicClock() {
 }
 
 
-
 void processWebCommands() {
   handleUploadCore1Tasks();
 
-  char skipBuf[64] = {0};
+  if (pendingSkipReboot) {
+    if (!framePowered || displayMode == 1 || playMode == 2 || (millis() - skipRequestedTime > 12000UL)) {
+      commitSkipsAndReboot();
+      return;
+    }
+  }
+
   portENTER_CRITICAL(&webMux);
   bool doNext = webCmdNext; webCmdNext = false;
   bool doPower = webCmdPowerToggle; webCmdPowerToggle = false;
   bool doResetWifi = webResetWifi; webResetWifi = false;
-  bool doSkip = webToggleSkipFlag; webToggleSkipFlag = false;
-  if (doSkip) strncpy(skipBuf, skipTargetName, sizeof(skipBuf) - 1);
   int newBright = webSetBrightness; webSetBrightness = -1;
   int newPlay = webSetPlayMode; webSetPlayMode = -1;
   int newCycle = webSetCycleSetting; webSetCycleSetting = -1;
   int newDisp = webSetDisplayMode; webSetDisplayMode = -1;
   int newSched = webSetClockSched; webSetClockSched = -1;
-  int selIdx = webSelectIndex; webSelectIndex = -1;
+  int qIdx = webQueueIndex; webQueueIndex = -1;
   portEXIT_CRITICAL(&webMux);
 
-  if (doSkip && skipBuf[0]) {
-    toggleItemSkip(skipBuf);
-    buildWebCatalog();
-    portENTER_CRITICAL(&webMux);
-    bool skippedActive = currentItemName.equalsIgnoreCase(skipBuf);
-    portEXIT_CRITICAL(&webMux);
-    if (skippedActive && isItemSkipped(skipBuf)) {
-      doNext = true;
-    }
+  if (qIdx >= 0) {
+    queuedItemIndex = (queuedItemIndex == qIdx) ? -1 : qIdx;
   }
-
 
   if (doResetWifi) {
     WiFiManager wm;
@@ -334,26 +384,12 @@ void processWebCommands() {
       else initGameFrame();
     }
   }
+
   bool settingsChanged = false;
-  if (newBright >= 1 && newBright <= 7) {
-    brightness = newBright;
-    stripSetBrightness();
-    settingsChanged = true;
-  }
-  if (newPlay >= 0 && newPlay <= 2) {
-    playMode = newPlay;
-    settingsChanged = true;
-  }
-  if (newCycle >= 1 && newCycle <= 8) {
-    cycleTimeSetting = newCycle;
-    setCycleTime();
-    settingsChanged = true;
-  }
-  if (newSched >= 0 && newSched <= 4) {
-    clockSchedule = newSched;
-    EEPROM.write(5, clockSchedule);
-    settingsChanged = true;
-  }
+  if (newBright >= 1 && newBright <= 7) { brightness = newBright; stripSetBrightness(); settingsChanged = true; }
+  if (newPlay >= 0 && newPlay <= 2) { playMode = newPlay; settingsChanged = true; }
+  if (newCycle >= 1 && newCycle <= 8) { cycleTimeSetting = newCycle; setCycleTime(); settingsChanged = true; }
+  if (newSched >= 0 && newSched <= 4) { clockSchedule = newSched; EEPROM.write(5, clockSchedule); settingsChanged = true; }
 
   if (newDisp >= 0 && newDisp <= 1 && newDisp != displayMode) {
     periodicClockActive = false;
@@ -387,31 +423,5 @@ void processWebCommands() {
     if (!isGifActive) drawFrame();
   }
 
-  if (selIdx >= 0 && framePowered) {
-    periodicClockActive = false;
-    menuActive = false;
-    chainIndex = -1;
-    memset(chainRootFolder, 0, sizeof(chainRootFolder));
-    displayMode = 0;
-    clockShown = false;
-    clockAnimationActive = false;
-    totalItemCursor = selIdx;
-
-    if (selIdx >= numFolders) {
-      forceExactFolder = true;
-      startGifByIndex(selIdx - numFolders);
-      forceExactFolder = false;
-    } else {
-      isGifActive = false;
-      sd.chdir("/");
-      folderIndex = selIdx;
-      forceExactFolder = true;
-      nextImage();
-      drawFrame();
-    }
-  }
-
   checkPeriodicClock();
 }
-
-  

@@ -12,6 +12,7 @@ extern SdFat sd;
 static std::vector<String> skippedItems;
 
 static void saveSkipList() {
+  sd.chdir("/");
   if (!sd.exists("/00system")) sd.mkdir("/00system");
   SdFile f;
   if (f.open("/00system/skip.txt", O_CREAT | O_WRITE | O_TRUNC)) {
@@ -25,6 +26,7 @@ static void saveSkipList() {
 
 void loadSkipList() {
   skippedItems.clear();
+  sd.chdir("/");
   SdFile f;
   if (!f.open("/00system/skip.txt", O_READ)) return;
   char line[64];
@@ -37,7 +39,6 @@ void loadSkipList() {
   Serial.printf("Loaded %d skipped items.\n", (int)skippedItems.size());
 }
 
-
 bool isItemSkipped(const char *name) {
   if (!name || !name[0]) return false;
   for (const auto &item : skippedItems) {
@@ -46,18 +47,20 @@ bool isItemSkipped(const char *name) {
   return false;
 }
 
-void toggleItemSkip(const char *name) {
-  if (!name || !name[0]) return;
-  for (size_t i = 0; i < skippedItems.size(); i++) {
-    if (skippedItems[i].equalsIgnoreCase(name)) {
-      skippedItems.erase(skippedItems.begin() + i);
-      saveSkipList();
-      return;
-    }
+void replaceSkipList(const String &newlineList) {
+  skippedItems.clear();
+  int start = 0;
+  while (start < (int)newlineList.length()) {
+    int end = newlineList.indexOf('\n', start);
+    if (end < 0) end = newlineList.length();
+    String line = newlineList.substring(start, end);
+    line.trim();
+    if (line.length() > 0) skippedItems.push_back(line);
+    start = end + 1;
   }
-  skippedItems.push_back(String(name));
   saveSkipList();
 }
+
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
 static uint32_t rd32(const uint8_t *p) {

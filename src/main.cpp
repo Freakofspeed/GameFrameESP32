@@ -1,4 +1,5 @@
 ﻿#include <Arduino.h>
+#include <array>
 #include <SPI.h>
 #include <EEPROM.h>
 #include <Wire.h>
@@ -25,6 +26,7 @@ int32_t gfSeek(GIFFILE *pFile, int32_t iPosition);
 void gfDrawLine(GIFDRAW *pDraw);
 bool isGifFilename(const char *name);
 void loadSkipList();
+void stopGifPlayback();
 void scanGifsFolder();
 bool startGifByIndex(int target);
 
@@ -803,6 +805,7 @@ void loop() {
           if (displayMode == 0)
           {
             nextImage();
+      if (isGifActive) return;
             drawFrame();
           }
           else initClock();
@@ -1079,8 +1082,8 @@ void mainLoop()
     if (playMode != 2 && millis() >= nextGifFrameTime)
     {
       int delayMs = 40;
-      if (gif.playFrame(false, &delayMs) == 0)
-      {
+      if (gif.playFrame(false, &delayMs) == 0) {
+        if (pendingSkipReboot) { commitSkipsAndReboot(); return; }
         gif.reset();
         gif.playFrame(false, &delayMs);
       }
@@ -1156,31 +1159,55 @@ void mainLoop()
 
 void nextImage()
 {
-  if (numGifs > 0 && chainIndex == -1 && nextFolder[0] == '\0') {
-    int totalItems = numFolders + numGifs;
-    if (playMode == 1 && totalItems > 1) {
-      totalItemCursor = random(0, totalItems);
+  if (pendingSkipReboot) { commitSkipsAndReboot(); return; }
+
+  char fullDirName[64] = {0};
+  bool isQueuedJump = false;
+
+  if (queuedItemIndex >= 0 && chainIndex == -1 && nextFolder[0] == '\0') {
+    int q = queuedItemIndex;
+    queuedItemIndex = -1;
+    totalItemCursor = q;
+    isQueuedJump = true;
+    if (q >= numFolders) {
+      forceExactFolder = true;
+      bool ok = startGifByIndex(q - numFolders);
+      forceExactFolder = false;
+      if (ok) return;
     } else {
-      totalItemCursor = (totalItemCursor + 1) % totalItems;
-    }
-    if (totalItemCursor >= numFolders) {
-      if (startGifByIndex(totalItemCursor - numFolders)) return;
+      folderIndex = q;
+      forceExactFolder = true;
     }
   }
-  if (isGifActive) {
-    gif.close();
-    isGifActive = false;
-    sd.chdir("/");
+
+  if (!isQueuedJump && chainIndex == -1 && nextFolder[0] == '\0') {
+    int totalItems = numFolders + numGifs;
+    for (int tries = 0; tries < totalItems; tries++) {
+      totalItemCursor = (playMode == 1 && totalItems > 1)
+                          ? random(0, totalItems)
+                          : (totalItemCursor + 1) % totalItems;
+      if (totalItemCursor >= numFolders) {
+        if (startGifByIndex(totalItemCursor - numFolders)) return;
+      } else {
+        String cand = getItemNameById(totalItemCursor);
+        if (cand.length() > 0 && !isItemSkipped(cand.c_str())) {
+          folderIndex = totalItemCursor;
+          forceExactFolder = true;
+          break;
+        }
+      }
+    }
   }
-  Serial.println(F("---"));
-  Serial.println(F("Next Folder..."));
+
+  stopGifPlayback(); sd.chdir("/");
+
+  Serial.println(F("---\nNext Folder..."));
   closeMyFile();
   boolean foundNewFolder = false;
-  // reset secondCounter if not playing clock animations
   if (!clockAnimationActive) secondCounter = 0;
   baseTime = millis();
   holdTime = 0;
-  char folder[9];
+  char folder[13];
   sd.chdir("/");
   fileIndex = 0;
   offsetX = 0;
@@ -1190,202 +1217,71 @@ void nextImage()
   timerLapsed = false;
   if (!logoPlayed) logoPlayed = true;
 
-  // are we chaining folders?
-  if (chainIndex > -1)
-  {
-    char chainChar[6];
-    char chainDir[23];
+  if (chainIndex > -1) {
+    char chainChar[6], chainDir[23];
     strcpy_P(chainDir, PSTR("/"));
     strcat(chainDir, chainRootFolder);
     strcat(chainDir, "/");
     itoa(chainIndex, chainChar, 10);
     strcat(chainDir, chainChar);
-    if (sd.exists(chainDir))
-    {
-      Serial.print(F("Chaining: "));
-      Serial.println(chainDir);
-      sd.chdir(chainDir);
-      chainIndex++;
-    }
-    else
-    {
-      // chaining concluded
-      chainIndex = -1;
-      chainRootFolder[0] = '\0';
-      sd.chdir("/");
-    }
+    if (sd.exists(chainDir)) { sd.chdir(chainDir); chainIndex++; }
+    else { chainIndex = -1; chainRootFolder[0] = '\0'; sd.chdir("/"); }
   }
 
-  // has the next animation has been dictated by the previous .INI file?
-  if (nextFolder[0] != '\0' && chainIndex == -1)
-  {
-    Serial.print(F("Forcing next: "));
-    Serial.println(nextFolder);
-    if (sd.exists(nextFolder))
-    {
-      sd.chdir(nextFolder);
-  setWebCurrentItem(nextFolder);
-    }
-    else
-    {
-      nextFolder[0] = '\0';
-      Serial.println(F("Not exists!"));
-    }
+  if (nextFolder[0] != '\0' && chainIndex == -1) {
+    if (sd.exists(nextFolder)) { sd.chdir(nextFolder); setWebCurrentItem(nextFolder); }
+    else { nextFolder[0] = '\0'; }
   }
 
-  // next folder not assigned by .INI
-  if (nextFolder[0] == '\0' && chainIndex == -1)
-  {
-    // Getting next folder
-    // shuffle playback using random number
-    if (playMode != 0) // check we're not in a sequential play mode
-    {
-      int targetFolder = random(0, numFolders);
-
-      // don't repeat the same image, please.
-      if (targetFolder <= 0 or targetFolder == numFolders or targetFolder == numFolders - 1)
-      {
-        // Repeat image detected! Incrementing targetFolder.
-        targetFolder = targetFolder + 2;
-      }
-
-      Serial.print(F("Randomly advancing "));
-      Serial.print(targetFolder);
-      Serial.println(F(" folder(s)."));
-      int i = 1;
-      while (i < targetFolder)
-      {
-        foundNewFolder = false;
-        while (foundNewFolder == false)
-        {
-          myFile.open(sd.vwd(), folderIndex, O_READ);
-          bool validBmpDir = myFile.isDir();
-      if (validBmpDir) {
-        char chk[13];
-        myFile.getName(chk, 13);
-        if (strcasecmp(chk, "GIFs") == 0 || strncasecmp(chk, "System Vol", 10) == 0) {
-          validBmpDir = false;
-        }
-      }
-      if (validBmpDir) {
+  if (nextFolder[0] == '\0' && chainIndex == -1) {
+    int validSeen = 0;
+    forceExactFolder = false;
+    for (int scanIdx = 0; scanIdx < 256; scanIdx++) {
+      myFile.open(sd.vwd(), scanIdx, O_READ);
+      if (myFile.isDir()) {
+        myFile.getName(fullDirName, sizeof(fullDirName));
+        if (strcasecmp(fullDirName, "GIFs") != 0 && strncasecmp(fullDirName, "System Vol", 10) != 0) {
+          if (validSeen == folderIndex) {
+            myFile.getName(folder, 13);
             foundNewFolder = true;
-            i++;
+            Serial.printf("Opening Folder: %s\n", fullDirName);
+            sd.chdir(folder);
+            setWebCurrentItem(fullDirName);
+            closeMyFile();
+            break;
           }
-          closeMyFile();
-          folderIndex++;
+          validSeen++;
         }
       }
+      closeMyFile();
     }
-
-    foundNewFolder = false;
-
-    while (foundNewFolder == false)
-    {
-      myFile.open(sd.vwd(), folderIndex, O_READ);
-      myFile.getName(folder, 13);
-
-      // ignore system folders that start with "00"
-      if (myFile.isDir() && folder[0] != 48 && folder[1] != 48) {
-        foundNewFolder = true;
-        Serial.print(F("Folder Index: "));
-        Serial.println(folderIndex);
-        Serial.print(F("Opening Folder: "));
-        Serial.println(folder);
-
-        sd.chdir(folder);
-  setWebCurrentItem(folder);
-        closeMyFile();
-      }
-      else closeMyFile();
-      folderIndex++;
-    }
+    if (!foundNewFolder) folderIndex = 0;
   }
 
-  // is this the start of a folder chain?
   char chainDir[2];
   strcpy_P(chainDir, PSTR("0"));
-  if (sd.exists(chainDir))
-  {
-    Serial.print(F("Chaining detected: "));
-    Serial.println(folder);
-    memcpy(chainRootFolder, folder, 8);
-    sd.chdir(chainDir);
-    chainIndex = 1;
-  }
+  if (sd.exists(chainDir)) { memcpy(chainRootFolder, folder, 8); sd.chdir(chainDir); chainIndex = 1; }
 
   char firstImage[6];
   strcpy_P(firstImage, PSTR("0.bmp"));
-  if (sd.exists(firstImage))
-  {
-    Serial.print(F("Opening File: "));
-    Serial.print(folder);
-    Serial.println(F("/config.ini"));
+  if (sd.exists(firstImage)) {
     readIniFile();
-
-    char tmp[6];
-    strcpy_P(tmp, PSTR("0.bmp"));
-    refreshImageDimensions(tmp);
-
-    Serial.print(F("Hold (in ms): "));
-    Serial.println(holdTime);
+    refreshImageDimensions(firstImage);
     swapTime = millis() + holdTime;
-
-    // setup image for x/y translation as needed if animations aren't paused
-    if (playMode != 2)
-    {
-      if (offsetSpeedX > 0)
-      {
-        if (panoff == true) offsetX = (imageWidth * -1);
-        else offsetX = (imageWidth * -1 + 16);
-      }
-      else if (offsetSpeedX < 0)
-      {
-        if (panoff == true) offsetX = 16;
-        else offsetX = 0;
-      }
-      if (offsetSpeedY > 0)
-      {
-        if (panoff == true) offsetY = -16;
-        else offsetY = 0;
-      }
-      else if (offsetSpeedY < 0)
-      {
-        if (panoff == true) offsetY = imageHeight;
-        else offsetY = imageHeight - 16;
-      }
-    }
-    // center image if animations are paused
-    else
-    {
+    if (playMode != 2) {
+      if (offsetSpeedX > 0) offsetX = panoff ? (imageWidth * -1) : (imageWidth * -1 + 16);
+      else if (offsetSpeedX < 0) offsetX = panoff ? 16 : 0;
+      if (offsetSpeedY > 0) offsetY = panoff ? -16 : 0;
+      else if (offsetSpeedY < 0) offsetY = panoff ? imageHeight : (imageHeight - 16);
+    } else {
       offsetX = imageWidth / -2 + 8;
       offsetY = imageHeight / 2 - 8;
     }
-
-    // test for single frame
-
-    char tmp_0[6];
-    char tmp_1[6];
-    strcpy_P(tmp_0, PSTR("0.bmp"));
-    strcpy_P(tmp_1, PSTR("1.bmp"));
-    if (sd.exists(tmp_0) && (!sd.exists(tmp_1)))
-    {
-      singleGraphic = true;
-      // check for pan settings
-      if (offsetSpeedX == 0 && offsetSpeedY == 0)
-      {
-        // single frame still
-        holdTime = -1;
-      }
-    }
-  }
-
-  // empty folder
-  else
-  {
-    Serial.println(F("Empty folder!"));
-    nextImage();
+  } else {
+    abortImage = true;
   }
 }
+
 
 void drawFrame()
 {
@@ -1398,6 +1294,7 @@ void drawFrame()
       {
         fileIndex = 0;
         nextImage();
+      if (isGifActive) return;
       }
       else
       {
@@ -1428,6 +1325,7 @@ void drawFrame()
       {
         fileIndex = 0;
         nextImage();
+      if (isGifActive) return;
       }
       else
       {
@@ -1464,7 +1362,10 @@ void drawFrame()
       if (finishBeforeProgressing && (offsetSpeedX != 0 || offsetSpeedY != 0)); // translating image - continue animating until moved off screen
       else if (folderLoop == false || timerLapsed == true)
       {
-        if (displayMode == 0) nextImage();
+        if (displayMode == 0) {
+          nextImage();
+          if (isGifActive) return;
+        }
         else if (displayMode == 1)
         {
           // just displayed logo, enter clock mode
@@ -3194,6 +3095,11 @@ bool isGifFilename(const char *name) {
   return strcasecmp(name + len - 4, ".gif") == 0;
 }
 
+void stopGifPlayback() {
+  gif.close();
+  isGifActive = false;
+}
+
 void scanGifsFolder() {
   sd.chdir("/");
   numGifs = 0;
@@ -3210,51 +3116,78 @@ void scanGifsFolder() {
 }
 
 bool startGifByIndex(int target) {
+  if (numGifs <= 0) return false;
   sd.chdir("/");
-  SdFile dir, entry;
-  if (!dir.open("/GIFs", O_READ)) return false;
-  int idx = 0;
-  char chosen[64] = {0};
-  while (entry.openNext(&dir, O_READ)) {
-    char fname[64];
-    entry.getName(fname, sizeof(fname));
-    if (!entry.isDir() && isGifFilename(fname)) {
-      if (idx == target && !forceExactFolder && isItemSkipped(fname)) { entry.close(); dir.close(); return false; }
-      if (idx == target) {
-        strncpy(chosen, fname, sizeof(chosen) - 1);
-        entry.close();
-        break;
+
+  for (int attempt = 0; attempt < numGifs; attempt++) {
+    int tryIdx = (target + attempt) % numGifs;
+    SdFile dir, entry;
+    if (!dir.open("/GIFs", O_READ)) return false;
+
+    int idx = 0;
+    std::array<char, 64> chosen{};
+    while (entry.openNext(&dir, O_READ)) {
+      std::array<char, 64> fname{};
+      entry.getName(fname.data(), fname.size());
+      if (!entry.isDir() && isGifFilename(fname.data())) {
+        if (idx == tryIdx) {
+          strncpy(chosen.data(), fname.data(), chosen.size() - 1);
+          entry.close();
+          break;
+        }
+        idx++;
       }
-      idx++;
+      entry.close();
     }
-    entry.close();
-  }
-  dir.close();
-  if (chosen[0] == '\0') return false;
+    dir.close();
 
-  char fullPath[80];
-  snprintf(fullPath, sizeof(fullPath), "/GIFs/%s", chosen);
-  sd.chdir("/");
-  if (isGifActive) gif.close();
-  clearStripBuffer();
+    if (chosen.at(0) == '\0') continue;
+    if (!forceExactFolder && isItemSkipped(chosen.data())) {
+      Serial.printf("Skipping GIF: %s\n", chosen.data());
+      if (forceExactFolder) break;
+      continue;
+    }
 
-  Serial.printf("Opening GIF: %s ...\n", fullPath);
-  setWebCurrentItem(chosen);
-  if (gif.open(fullPath, gfOpen, gfClose, gfRead, gfSeek, gfDrawLine)) {
-    Serial.printf("GIF opened! Canvas: %dx%d\n", gif.getCanvasWidth(), gif.getCanvasHeight());
-    isGifActive = true;
-    abortImage = false;
-    baseTime = millis();
-    int delayMs = 40;
-    gif.playFrame(false, &delayMs);
-    FastLED.show();
-    nextGifFrameTime = millis() + (delayMs > 0 ? delayMs : 40);
-    return true;
+    std::array<char, 80> fullPath{};
+    snprintf(fullPath.data(), fullPath.size(), "/GIFs/%s", chosen.data());
+    sd.chdir("/");
+    gif.close();
+    clearStripBuffer();
+
+    Serial.printf("Opening GIF: %s ...\n", fullPath.data());
+    setWebCurrentItem(chosen.data());
+    if (gif.open(fullPath.data(), gfOpen, gfClose, gfRead, gfSeek, gfDrawLine)) {
+      Serial.printf("GIF opened! Canvas: %dx%d\n", gif.getCanvasWidth(), gif.getCanvasHeight());
+      isGifActive = true;
+      abortImage = false;
+      baseTime = millis();
+      int delayMs = 40;
+      gif.playFrame(false, &delayMs);
+      FastLED.show();
+      nextGifFrameTime = millis() + (delayMs > 0 ? delayMs : 40);
+      totalItemCursor = numFolders + tryIdx;
+      return true;
+    }
+    Serial.printf("GIF open FAILED (err=%d)\n", gif.getLastError());
   }
-  Serial.printf("GIF open FAILED (err=%d)\n", gif.getLastError());
+
   isGifActive = false;
   return false;
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

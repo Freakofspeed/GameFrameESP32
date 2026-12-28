@@ -4,10 +4,14 @@
 #include <Arduino.h>
 
 extern bool forceExactFolder;
+extern volatile bool pendingSkipReboot;
+extern volatile int queuedItemIndex;
 
 void buildWebCatalog();
 void setWebCurrentItem(const char *name);
+String getItemNameById(int id);
 void startWebInterface();
 void processWebCommands();
+void commitSkipsAndReboot();
 
 #endif

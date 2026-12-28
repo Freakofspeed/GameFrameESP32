@@ -5,7 +5,7 @@
 
 void loadSkipList();
 bool isItemSkipped(const char *name);
-void toggleItemSkip(const char *name);
+void replaceSkipList(const String &newlineList);
 bool extractZipToSd(const char *zipPath, const char *fallbackFolder);
 
 #endif
