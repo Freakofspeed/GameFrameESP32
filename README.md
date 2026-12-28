@@ -26,6 +26,22 @@ expanded with **animated GIF playback**, a **dual-core mobile web controller**,
 
 ---
 
+## Web App Functionality (`http://gameframe.local`)
+
+Access the responsive web interface from any phone or PC on your network via **`http://gameframe.local`** or the ESP32's local IP address:
+
+- **Live Dual Status Badges:** Displays **`Now: <active clip>`** and **`Next: <queued clip or Auto>`** in the top-right header.
+- **Tap-to-Queue Playback:** Tapping any folder or GIF highlights it in green and queues it to play next without abruptly cutting off the current animation.
+- **Alphabetical Catalog & Dedicated Skip Card:**
+  - Separates active animations into **Image Sequence Folders** and **GIF Animations** sorted alphabetically.
+  - Flagging items with **Skip** moves them into the **Skipped Items** card (with a **Restore** button) and activates the **Apply Skip Changes & Reboot** button.
+  - Applying waits for the current sequence to finish, saves `/00system/skip.txt`, and reboots cleanly.
+- **Playback, Brightness & Clock Controls:**
+  - **Power** toggle, **Next »**, **Play Mode** (*Sequential*, *Random Shuffle*, *Pause Frame*), and **Display Mode** (*Gallery*, *Clock*).
+  - **Brightness** slider (`1–7`), **Cycle Timer** (`10s` to `Hold forever`), and **Clock Popup** scheduler (*None*, *Every 1 min*, *15 min*, *30 min*, *1 hour*) that overlays the clock for 8 seconds before resuming animations.
+- **Desktop Wireless Uploads:** Upload `.gif` files directly into `/GIFs` or `.zip` BMP sequence folders from a desktop browser (automatically hidden on mobile touch screens).
+---
+
 ## Hardware Pinout (`ESP-WROOM-32`)
 
 | Component | Module Pin | ESP32 GPIO | Notes |
