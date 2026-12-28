@@ -15,6 +15,7 @@
 AnimatedGIF gif;
 SdFile gifFile;
 bool isGifActive = false;
+bool sdMountedOk = false;
 int numGifs = 0;
 int totalItemCursor = 0;
 unsigned long nextGifFrameTime = 0;
@@ -346,6 +347,7 @@ void setup(void) {
     return;
   }
   Serial.println("OK!");
+  sdMountedOk = true;
 
   // load automatic brightness control settings
   readABC();
@@ -550,6 +552,11 @@ void testScreen()
 
 void sdErrorMessage()
 {
+  if (sdMountedOk) {
+    logSdError(getItemNameById(totalItemCursor).c_str(), "sdErrorMessage triggered");
+    abortImage = true;
+    return;
+  }
   // red bars
   for (int index = 64; index < 80; index++)
   {
@@ -1349,7 +1356,7 @@ void drawFrame()
     }
   }
 
-  if (singleGraphic == false)
+  if (abortImage) return; if (singleGraphic == false)
   {
     char bmpFile[13]; // 8-digit number + .bmp + null byte
     itoa(fileIndex, bmpFile, 10);
@@ -3168,12 +3175,14 @@ bool startGifByIndex(int target) {
       totalItemCursor = numFolders + tryIdx;
       return true;
     }
-    Serial.printf("GIF open FAILED (err=%d)\n", gif.getLastError());
+    logSdError(chosen.data(), "GIF open failed");
   }
 
   isGifActive = false;
   return false;
 }
+
+
 
 
 

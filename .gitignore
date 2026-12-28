@@ -1,12 +1,6 @@
-# PlatformIO & VS Code build caches
 .pio/
 .vscode/
-
-# Local backups and reference clone
 *.bak
 GameFrameV2/
-
-# OS & log files
-.DS_Store
-Thumbs.db
+review_bundle.txt
 logs/

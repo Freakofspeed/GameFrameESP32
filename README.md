@@ -1,7 +1,7 @@
 # ESP32 Game Frame V2
 
 An **ESP32 (`ESP-WROOM-32`)** port of Jeremy Williams' open-source
-[GameFrameV2](https://github.com) 16×16 pixel art display,
+[GameFrameV2](https://github.com/Jerware/GameFrameV2) 16×16 pixel art display,
 expanded with **animated GIF playback**, a **dual-core mobile web controller**,
 **wireless `.gif` / `.zip` uploads**, and **NTP clock sync**.
 
@@ -89,4 +89,4 @@ animation folders from the original `GameFrameV2/sd/` directory:
 
 - Original **Game Frame V2** firmware and assets by **Jeremy Williams**
   ([LEDSEQ.COM](https://ledseq.com) /
-  [Jerware/GameFrameV2](https://github.com)).
+  [Jerware/GameFrameV2](https://github.com/Jerware/GameFrameV2)).

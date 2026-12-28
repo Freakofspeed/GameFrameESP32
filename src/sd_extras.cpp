@@ -1,5 +1,6 @@
 #include "sd_extras.h"
 #include <SdFat.h>
+#include <TimeLib.h>
 #include <vector>
 
 #if __has_include(<esp32/rom/miniz.h>)
@@ -170,4 +171,21 @@ bool extractZipToSd(const char *zipPath, const char *fallbackFolder) {
 
   zf.close();
   return extractedCount > 0;
+}
+void logSdError(const char *context, const char *detail) {
+  char line[160];
+  snprintf(line, sizeof(line), "[%04d-%02d-%02d %02d:%02d:%02d] Item: %s | Error: %s",
+           year(), month(), day(), hour(), minute(), second(),
+           (context && context[0]) ? context : "unknown",
+           (detail && detail[0]) ? detail : "read error");
+
+  Serial.println(line);
+
+  if (!sd.exists("/00system")) sd.mkdir("/00system");
+  SdFile f;
+  if (f.open("/00system/error.log", O_CREAT | O_WRITE | O_APPEND)) {
+    f.println(line);
+    f.sync();
+    f.close();
+  }
 }
