@@ -56,11 +56,17 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       <span class="badge next" id="nxt">Next: Auto</span>
     </div>
   </header>
-  <div class="card">
+
+    <div class="card">
     <p class="title">Playback &amp; Power</p>
     <div class="row" style="margin-bottom:10px">
       <button id="pwr" onclick="cmd('power')">Power</button>
       <button class="primary" onclick="cmd('next')">Next &raquo;</button>
+    </div>
+    <div style="display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:8px;margin-bottom:10px">
+      <button style="touch-action:manipulation" onclick="cmd('ir_m')">Menu</button>
+      <button style="touch-action:manipulation;font-size:1.1rem" onpointerdown="startPad('ir_m')" onpointerup="stopPad()" onpointerleave="stopPad()" onpointercancel="stopPad()">&#9664;</button>
+      <button style="touch-action:manipulation;font-size:1.1rem" onpointerdown="startPad('ir_n')" onpointerup="stopPad()" onpointerleave="stopPad()" onpointercancel="stopPad()">&#9654;</button>
     </div>
     <div class="row">
       <select id="playMode" onchange="setP('playMode',this.value)">
@@ -74,6 +80,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
       </select>
     </div>
   </div>
+
   <div class="card">
     <p class="title">Brightness, Cycle &amp; Clock Popup</p>
     <div class="slider">

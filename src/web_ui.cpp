@@ -7,6 +7,7 @@
 #include <ESPmDNS.h>
 #include <WiFiManager.h>
 #include <EEPROM.h>
+#include <Preferences.h>
 #include <TimeLib.h>
 #include <DS1307RTC.h>
 #include <FastLED.h>
@@ -74,19 +75,15 @@ static byte clockSchedule = 0;
 static bool periodicClockActive = false;
 static unsigned long periodicClockEndTime = 0;
 static int lastTriggeredMinute = -1;
+
+static Preferences uptimePrefs;
 static uint32_t baseTotalUptimeSec = 0;
 static unsigned long lastUptimeSaveMs = 0;
+static volatile char webIrCommand = 'Z';
 
 static void loadTotalUptime() {
-  if (EEPROM.read(6) == 0x47 && EEPROM.read(7) == 0x46) {
-    EEPROM.get(8, baseTotalUptimeSec);
-  } else {
-    baseTotalUptimeSec = 0;
-    EEPROM.write(6, 0x47);
-    EEPROM.write(7, 0x46);
-    EEPROM.put(8, baseTotalUptimeSec);
-    EEPROM.commit();
-  }
+  uptimePrefs.begin("gameframe", false);
+  baseTotalUptimeSec = uptimePrefs.getULong("total_up", 0);
   lastUptimeSaveMs = millis();
 }
 
@@ -95,10 +92,18 @@ static void saveTotalUptime() {
   if (delta > 0) {
     baseTotalUptimeSec += delta;
     lastUptimeSaveMs += delta * 1000UL;
-    EEPROM.put(8, baseTotalUptimeSec);
-    EEPROM.commit();
+    uptimePrefs.putULong("total_up", baseTotalUptimeSec);
   }
 }
+
+char consumeWebIrCommand() {
+  portENTER_CRITICAL(&webMux);
+  char c = webIrCommand;
+  webIrCommand = 'Z';
+  portEXIT_CRITICAL(&webMux);
+  return c;
+}
+
 
 void setWebCurrentItem(const char *name) {
   portENTER_CRITICAL(&webMux);
@@ -219,6 +224,9 @@ static void handleCmd() {
   else if (act == "power") webCmdPowerToggle = true;
   else if (act == "resetwifi") webResetWifi = true;
   else if (act == "clearqueue") queuedItemIndex = -1;
+  else if (act == "ir_p") webIrCommand = 'P';
+  else if (act == "ir_m") webIrCommand = 'M';
+  else if (act == "ir_n") webIrCommand = 'N';
   portEXIT_CRITICAL(&webMux);
   webServer.send(200, "application/json", "{\"ok\":true}");
 }
@@ -371,7 +379,7 @@ static void checkPeriodicClock() {
 void processWebCommands() {
   handleUploadCore1Tasks();
 
-  if (millis() - lastUptimeSaveMs >= 300000UL) {
+   if (millis() - lastUptimeSaveMs >= 1800000UL) {
     saveTotalUptime();
   }
 

@@ -10,6 +10,7 @@ extern volatile int queuedItemIndex;
 void buildWebCatalog();
 void setWebCurrentItem(const char *name);
 String getItemNameById(int id);
+char consumeWebIrCommand();
 void startWebInterface();
 void processWebCommands();
 void commitSkipsAndReboot();

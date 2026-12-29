@@ -34,12 +34,8 @@ bool startGifByIndex(int target);
 void initGameFrame();
 void applyCurrentABC();
 void stripSetBrightness();
-void remoteTest();
-void printIRCode();
-void recordIRCodes();
 void testScreen();
 void sdErrorMessage();
-void printRemoteCode();
 void yellowDot(byte x, byte y);
 void setCycleTime();
 void statusLedFlicker();
@@ -81,7 +77,6 @@ void secondHand();
 void readIniFile();
 void readClockIni();
 void readABC();
-void readRemoteIni();
 int minuteCounter(byte h, byte m);
 void drawPaddle();
 void breakoutLoop();
@@ -142,15 +137,12 @@ const uint8_t buttonExtraPin = 27;
 #define STATUS_LED 2
 
 //Enable verbose prints?
-const boolean debugMode = true;
+const boolean debugMode = false;
 
 //Global variables
 boolean
 clockIniRead = false,
 framePowered = true, // virtual screen power, used w/remote power button
-irMenuRepeat = false,
-irNextRepeat = false,
-irPowerRepeat = false,
 abc = false, // auto brightness control toggle
 logoPlayed = false, // plays logo animation correctly reardless of playMode
 folderLoop = true, // animation looping
@@ -222,9 +214,6 @@ unsigned long
 prevRemoteMillis = 0, // last time a valid remote code was received
 colorCorrection = 0xFFFFFF, // color correction setting
 colorTemperature = 0xFFFFFF, // color Temperature
-remoteCodeMenu = 0,
-remoteCodeNext = 0,
-remoteCodePower = 0,
 menuPowerCounter = 0, // counter for holding menu button to turn off power
 lastTime = 0, // used to calculate draw time
 drawTime = 0, // time to read from sd
@@ -356,7 +345,6 @@ void setup(void) {
   FastLED.setTemperature(colorTemperature);
 
   // load IR codes
-  readRemoteIni();
   
   initGameFrame();
   
@@ -395,7 +383,7 @@ void initGameFrame()
   {
     numFolders = 0;
     // file indexes appear to loop after 2048
-    for (int fileIndex = 0; fileIndex < 2048; fileIndex++)
+    for (int fileIndex = 0; fileIndex < 256; fileIndex++)
     {
       myFile.open(sd.vwd(), fileIndex, O_READ);
       bool validBmpDir = myFile.isDir();
@@ -432,7 +420,6 @@ void initGameFrame()
   if (displayFolderCount == true)
   {
     delay(5000);
-        remoteTest();
   }
   
   // play logo animation
@@ -448,7 +435,7 @@ void applyCurrentABC()
   int newBrightness = -1;
   int triggerTimes[10] = {abc0.m, abc1.m, abc2.m, abc3.m, abc4.m, abc5.m, abc6.m, abc7.m, abc8.m, abc9.m};
   byte BrightnessSettings[10] = {abc0.b, abc1.b, abc2.b, abc3.b, abc4.b, abc5.b, abc6.b, abc7.b, abc8.b, abc9.b};
-  for (byte x = 0; x < 9; x++)
+  for (byte x = 0; x < 10; x++)
   {
     if (dayInMinutes > triggerTimes[x] && triggerTimes[x] != -1) newBrightness = BrightnessSettings[x];
   }
@@ -456,7 +443,7 @@ void applyCurrentABC()
   {
     // current time is earlier than any triggers; use latest trigger before midnight
     newBrightness = BrightnessSettings[0];
-    for (byte x = 1; x < 9; x++)
+    for (byte x = 1; x < 10; x++)
     {
       if (triggerTimes[x] > triggerTimes[x - 1]) newBrightness = BrightnessSettings[x];
     }
@@ -478,43 +465,7 @@ void stripSetBrightness()
   //  FastLED.setBrightness(2);
 }
 
-void remoteTest() {}
-
-void teensyLEDFlash()
-{
-  // teensy LED flash
-  digitalWrite(13, HIGH);   // turn the LED on (HIGH is the voltage level)
-  delay(100);               // wait for a second
-  digitalWrite(13, LOW);    // turn the LED off by making the voltage LOW
-  delay(100);               // wait for a second
-}
-
 // draw a red box around the screen to indicate recording active
-void redBox()
-{
-  for (int i = 0; i < 15; i++)
-  {
-    leds[i] = CRGB(255, 0, 0);
-  }
-  for (int i = 0; i < 16; i++)
-  {
-    leds[getIndex(16, i)] = CRGB(255, 0, 0);
-  }
-  for (int i = 0; i < 15; i++)
-  {
-    leds[getIndex(i, 15)] = CRGB(255, 0, 0);
-  }
-  for (int i = 15; i > 0; i--)
-  {
-    leds[getIndex(0, i)] = CRGB(255, 0, 0);
-  }
-  FastLED.show();
-}
-
-void printIRCode() {}
-
-void recordIRCodes() {}
-
 void testScreen()
 {
   // white
@@ -602,19 +553,15 @@ void sdErrorMessage()
     for (int i = 255; i >= 0; i--)
     {
       analogWrite(STATUS_LED, i);
-      printRemoteCode();
       delay(1);
     }
     for (int i = 0; i <= 254; i++)
     {
       analogWrite(STATUS_LED, i);
-      printRemoteCode();
       delay(1);
     }
   }
 }
-
-void printRemoteCode() {}
 
 void yellowDot(byte x, byte y)
 {
@@ -671,11 +618,6 @@ void statusLedFlicker()
 }
 
 /* teensy 3 clock code */
-time_t getTeensy3Time()
-{
-  return RTC.get();
-}
-
 /*  code to process time sync messages from the serial port   */
 #define TIME_HEADER  "T"   // Header tag for serial time sync message
 
@@ -705,16 +647,17 @@ void saveSettingsToEEPROM()
 
 void irReceiver()
 {
-  irMenuRepeat = false;
-  irNextRepeat = false;
-  irPowerRepeat = false;
-  irCommand = 'Z';
+  irCommand = consumeWebIrCommand();
+  if (irCommand != 'Z' && debugMode) {
+    Serial.print(F("Web Remote: "));
+    Serial.println(irCommand);
+  }
 
   while (Serial.available() > 0) {
     char raw = Serial.read();
     if (raw == '\r' || raw == '\n') continue;
     char c = toupper(raw);
-    Serial.printf("Serial RX: '%c' (0x%02X)\n", c, (uint8_t)raw);
+    if (debugMode) Serial.printf("Serial RX: '%c' (0x%02X)\n", c, (uint8_t)raw);
 
     if (c == 'N' || c == 'M' || c == 'P') {
       irCommand = c;
@@ -728,8 +671,6 @@ void irReceiver()
         if (totalItemCursor < numFolders) totalItemCursor = numFolders;
         else totalItemCursor = numFolders + ((totalItemCursor - numFolders + 1) % numGifs);
         startGifByIndex(totalItemCursor - numFolders);
-      } else {
-        Serial.println(F("No .gif files found in /GIFs"));
       }
     }
   }
@@ -1690,7 +1631,7 @@ void runABC()
       int dayInMinutes = minuteCounter(currentHour, currentMinute);
       int triggerTimes[10] = {abc0.m, abc1.m, abc2.m, abc3.m, abc4.m, abc5.m, abc6.m, abc7.m, abc8.m, abc9.m};
       byte brightnessSettings[10] = {abc0.b, abc1.b, abc2.b, abc3.b, abc4.b, abc5.b, abc6.b, abc7.b, abc8.b, abc9.b};
-      for (byte x = 0; x < 9; x++)
+      for (byte x = 0; x < 10; x++)
       {
         if (dayInMinutes == triggerTimes[x])
         {
@@ -1806,7 +1747,7 @@ void setClockHour()
   processWebCommands();
 
     // menu button
-    if ((digitalRead(buttonMenuPin) == HIGH || irCommand == 'M' || irMenuRepeat == true) && buttonPressed == false && buttonEnabled == true && millis() - lastButtonCheck > 100)
+    if ((digitalRead(buttonMenuPin) == HIGH || irCommand == 'M') && buttonPressed == false && buttonEnabled == true && millis() - lastButtonCheck > 100)
     {
       clockSetBlink = true;
       currentHour++;
@@ -1843,7 +1784,7 @@ void setClockMinute()
     irReceiver();
   processWebCommands();
     // menu button
-    if ((digitalRead(buttonMenuPin) == HIGH  || irCommand == 'M' || irMenuRepeat == true) && buttonPressed == false && buttonEnabled == true && millis() - lastButtonCheck > 100)
+    if ((digitalRead(buttonMenuPin) == HIGH  || irCommand == 'M') && buttonPressed == false && buttonEnabled == true && millis() - lastButtonCheck > 100)
     {
       clockSetBlink = true;
       currentMinute++;
@@ -2693,8 +2634,6 @@ void readABC()
   sd.chdir("/");
 }
 
-void readRemoteIni() {}
-
 int minuteCounter(byte h, byte m)
 {
   int minutes = 0;
@@ -2723,7 +2662,7 @@ void breakoutLoop()
   }
 
   // menu button
-  if ((digitalRead(buttonNextPin) == HIGH || irCommand == 'N' || irNextRepeat == true) && holdTime == 0 && paddleIndex < 237 && gameInitialized == true && buttonEnabled == true)
+  if ((digitalRead(buttonNextPin) == HIGH || irCommand == 'N') && holdTime == 0 && paddleIndex < 237 && gameInitialized == true && buttonEnabled == true)
   {
     paddleIndex++;
     leds[paddleIndex - 1] = CRGB(0, 0, 0);
@@ -2740,7 +2679,7 @@ void breakoutLoop()
   }
 
   // next button
-  else if ((digitalRead(buttonMenuPin) == HIGH || irCommand == 'M' || irMenuRepeat == true) && holdTime == 0 && paddleIndex > 224 && buttonEnabled == true)
+  else if ((digitalRead(buttonMenuPin) == HIGH || irCommand == 'M') && holdTime == 0 && paddleIndex > 224 && buttonEnabled == true)
   {
     paddleIndex--;
     leds[paddleIndex + 3] = CRGB(0, 0, 0);
@@ -3181,6 +3120,7 @@ bool startGifByIndex(int target) {
   isGifActive = false;
   return false;
 }
+
 
 
 
