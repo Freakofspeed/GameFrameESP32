@@ -1,6 +1,7 @@
 #include "web_ui.h"
 #include "web_page.h"
 #include "web_upload.h"
+#include "web_game.h"
 #include "sd_extras.h"
 #include <WiFi.h>
 #include <WebServer.h>
@@ -227,6 +228,8 @@ static void handleCmd() {
   else if (act == "ir_p") webIrCommand = 'P';
   else if (act == "ir_m") webIrCommand = 'M';
   else if (act == "ir_n") webIrCommand = 'N';
+  else if (act == "ir_u") webIrCommand = 'U';
+  else if (act == "ir_d") webIrCommand = 'D';
   portEXIT_CRITICAL(&webMux);
   webServer.send(200, "application/json", "{\"ok\":true}");
 }
@@ -313,6 +316,7 @@ void startWebInterface() {
   webServer.on("/api/select", HTTP_GET, handleSelect);
   webServer.on("/api/apply_skips", HTTP_POST, handleApplySkips);
   registerUploadRoutes(webServer);
+  registerGameRoutes(webServer);
 
   webServer.begin();
   xTaskCreatePinnedToCore(webServerTask, "WebServerTask", 8192, NULL, 1, NULL, 0);
@@ -378,6 +382,7 @@ static void checkPeriodicClock() {
 
 void processWebCommands() {
   handleUploadCore1Tasks();
+  handleGameCore1Tasks();
 
    if (millis() - lastUptimeSaveMs >= 1800000UL) {
     saveTotalUptime();

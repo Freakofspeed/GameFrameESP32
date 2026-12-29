@@ -57,18 +57,13 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
   </header>
 
-    <div class="card">
+  <div class="card">
     <p class="title">Playback &amp; Power</p>
     <div class="row" style="margin-bottom:10px">
       <button id="pwr" onclick="cmd('power')">Power</button>
       <button class="primary" onclick="cmd('next')">Next &raquo;</button>
     </div>
-    <div style="display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:8px;margin-bottom:10px">
-      <button style="touch-action:manipulation" onclick="cmd('ir_m')">Menu</button>
-      <button style="touch-action:manipulation;font-size:1.1rem" onpointerdown="startPad('ir_m')" onpointerup="stopPad()" onpointerleave="stopPad()" onpointercancel="stopPad()">&#9664;</button>
-      <button style="touch-action:manipulation;font-size:1.1rem" onpointerdown="startPad('ir_n')" onpointerup="stopPad()" onpointerleave="stopPad()" onpointercancel="stopPad()">&#9654;</button>
-    </div>
-    <div class="row">
+    <div class="row" style="margin-bottom:10px">
       <select id="playMode" onchange="setP('playMode',this.value)">
         <option value="0">Sequential</option>
         <option value="1">Random Shuffle</option>
@@ -79,7 +74,9 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <option value="1">Clock Mode</option>
       </select>
     </div>
+    <button style="width:100%" onclick="startGame()">Play Breakout &raquo;</button>
   </div>
+
 
   <div class="card">
     <p class="title">Brightness, Cycle &amp; Clock Popup</p>
@@ -256,6 +253,13 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     draftSkips = new Set(savedSkips);
     updateApplyBtn();
     drawLists();
+  }
+
+  load();
+  setInterval(sync, 2500);
+    async function startGame() {
+    await fetch('/api/game?cmd=start');
+    location.href = '/game';
   }
 
   load();
